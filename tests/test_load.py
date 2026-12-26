@@ -63,7 +63,7 @@ async def test_concurrent_20_calls():
          patch("src.core.rate_limiter.get_rate_limiter", return_value=rl), \
          patch("src.storage.db.create_call_record", new_callable=AsyncMock,
                side_effect=fake_create), \
-         patch("src.storage.db.update_call_status", new_callable=AsyncMock):
+         patch("src.api.routes._execute_call", new_callable=AsyncMock):
 
         from fastapi import FastAPI
         from src.api.routes import router
@@ -71,7 +71,7 @@ async def test_concurrent_20_calls():
         app.include_router(router, prefix="/api/v1")
 
         # تولید 20 شماره موبایل مختلف
-        mobiles = [f"091{i:09d}" for i in range(1, CONCURRENT_CALLS + 1)]
+        mobiles = [f"0912{i:07d}" for i in range(1, CONCURRENT_CALLS + 1)]
 
         async with httpx.AsyncClient(app=app, base_url="http://test") as client:
             start_total = time.time()

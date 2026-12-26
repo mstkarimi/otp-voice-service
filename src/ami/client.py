@@ -28,29 +28,28 @@ class AMIClient:
 
         self._manager: Optional[panoramisk.Manager] = None
         self._connected = False
-        self._reconnect_task: Optional[asyncio.Task] = None
-        self._event_handlers: dict = {}
 
-    async def connect(self) -> None:
-        await self._do_connect()
-
-    async def _do_connect(self) -> None:
+    async def connect(self, on_manager: Optional[Callable] = None) -> None:
+        """
+        panoramisk reconnects by itself and keeps the registered callbacks, so
+        one Manager is used for the whole life of the service.
+        """
+        self._manager = panoramisk.Manager(
+            host=self._host,
+            port=self._port,
+            username=self._username,
+            secret=self._secret,
+            reconnect_timeout=self._reconnect_delay,
+            loop=asyncio.get_event_loop(),
+            on_login=self._on_login,
+            on_disconnect=self._on_disconnect,
+        )
+        if on_manager:
+            on_manager(self._manager)
         try:
-            self._manager = panoramisk.Manager(
-                host=self._host,
-                port=self._port,
-                username=self._username,
-                secret=self._secret,
-                loop=asyncio.get_event_loop(),
-                on_login=self._on_login,
-                on_disconnect=self._on_disconnect,
-            )
             await self._manager.connect()
-            logger.info(f"AMI connected to {self._host}:{self._port}")
-        except Exception as e:
-            logger.error(f"AMI connection failed: {e}")
-            self._connected = False
-            await self._schedule_reconnect()
+        except OSError as e:
+            logger.error(f"AMI connection failed, retrying every {self._reconnect_delay}s: {e}")
 
     def _on_login(self, manager: panoramisk.Manager) -> None:
         self._connected = True
@@ -59,14 +58,6 @@ class AMIClient:
     def _on_disconnect(self, manager: panoramisk.Manager, exc: Optional[Exception]) -> None:
         self._connected = False
         logger.warning(f"AMI disconnected: {exc}")
-        loop = asyncio.get_event_loop()
-        if loop.is_running():
-            loop.create_task(self._schedule_reconnect())
-
-    async def _schedule_reconnect(self) -> None:
-        logger.info(f"Reconnecting to AMI in {self._reconnect_delay}s...")
-        await asyncio.sleep(self._reconnect_delay)
-        await self._do_connect()
 
     async def send_action(self, action: dict) -> Optional[dict]:
         if not self._connected or self._manager is None:

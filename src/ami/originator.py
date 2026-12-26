@@ -32,6 +32,8 @@ class CallOriginator:
         code: str,
         repeat: int = 2,
         timeout: int = 30,
+        uniqueid: Optional[str] = None,
+        channel: Optional[str] = None,
     ) -> Tuple[bool, Optional[str]]:
         """
         Send the Originate action.
@@ -60,7 +62,7 @@ class CallOriginator:
         action = {
             "Action": "Originate",
             "ActionID": f"otp-{request_id}",
-            "Channel": f"SIP/{self._trunk}/{mobile}",
+            "Channel": channel or f"SIP/{self._trunk}/{mobile}",
             "Context": context,
             "Exten": "s",
             "Priority": "1",
@@ -72,6 +74,9 @@ class CallOriginator:
                 f"OTP_REQUEST_ID={request_id}"
             ),
         }
+
+        if uniqueid:
+            action["ChannelId"] = uniqueid
 
         try:
             result = await asyncio.wait_for(
@@ -107,9 +112,7 @@ class CallOriginator:
             if event_name == "OriginateResponse":
                 try:
                     from src.ami.event_handler import get_event_handler
-                    h = get_event_handler()
-                    if h is not None:
-                        await h._on_originate_response(None, msg)
+                    await get_event_handler().on_originate_response(request_id, msg)
                 except Exception as e:
                     logger.error(f"Failed forwarding OriginateResponse: {e}")
 

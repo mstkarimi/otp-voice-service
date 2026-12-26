@@ -13,6 +13,7 @@ from src.api.schemas import (
 from src.api.auth import require_api_key
 from src.ami.client import get_ami_client
 from src.ami.originator import get_originator
+from src.ami.event_handler import get_event_handler
 from src.core.rate_limiter import get_rate_limiter
 from src.core.logger import get_logger, mask_mobile, mask_code
 from src.storage import db
@@ -24,11 +25,29 @@ router = APIRouter()
 
 _ANSWERED_OR_LATER = {"answered", "playing", "completed"}
 
+# زنگ‌خوردن + پخش طولانی‌ترین پیام؛ بعد از این، تماس بدون رویداد پایانی «failed» می‌شود
+_MAX_CALL_SECONDS = 180
+
+
+async def _admit(mobile: str) -> None:
+    """بررسی محدودیت‌ها و گرفتن یک ظرفیت همزمان (در _execute_call آزاد می‌شود)"""
+    limiter = get_rate_limiter()
+    ok, msg = limiter.check_concurrent_capacity()
+    if not ok:
+        raise HTTPException(status_code=503, detail=msg)
+    limiter.acquire_slot()
+    ok, msg = await limiter.check_hourly_limit()
+    if ok:
+        ok, msg = await limiter.check_number_limit(mobile)
+    if not ok:
+        limiter.release_slot()
+        raise HTTPException(status_code=429, detail=msg)
+
 
 def _build_status_response(record: dict, events: list) -> CallStatusResponse:
     answered = (
         record["status"] in _ANSWERED_OR_LATER
-        or any(ev["event"] in ("answered", "dialplan_start", "playing", "playback_complete")
+        or any(ev["event"] in ("answered", "playing", "playback_complete")
                for ev in events)
     )
     is_terminal = record["status"] in db.TERMINAL_STATUSES
@@ -43,6 +62,7 @@ def _build_status_response(record: dict, events: list) -> CallStatusResponse:
         is_terminal=is_terminal,
         is_answered=answered,
         can_retry=can_retry,
+        playback_completed=record.get("playback_completed"),
         retry_count=record.get("retry_count") or 0,
         parent_request_id=record.get("parent_request_id"),
         created_at=record.get("created_at"),
@@ -62,19 +82,7 @@ async def send_otp_call(
     background_tasks: BackgroundTasks,
     _: str = Depends(require_api_key),
 ) -> OTPCallResponse:
-    rate_limiter = get_rate_limiter()
-
-    ok, msg = rate_limiter.check_concurrent_capacity()
-    if not ok:
-        raise HTTPException(status_code=503, detail=msg)
-
-    ok, msg = await rate_limiter.check_hourly_limit()
-    if not ok:
-        raise HTTPException(status_code=429, detail=msg)
-
-    ok, msg = await rate_limiter.check_number_limit(request.mobile)
-    if not ok:
-        raise HTTPException(status_code=429, detail=msg)
+    await _admit(request.mobile)
 
     code_masked = mask_code(request.code)
     request_id = await db.create_call_record(
@@ -135,16 +143,7 @@ async def retry_call(
 
     repeat = body.repeat if body.repeat else 2
 
-    rate_limiter = get_rate_limiter()
-    ok, msg = rate_limiter.check_concurrent_capacity()
-    if not ok:
-        raise HTTPException(status_code=503, detail=msg)
-    ok, msg = await rate_limiter.check_hourly_limit()
-    if not ok:
-        raise HTTPException(status_code=429, detail=msg)
-    ok, msg = await rate_limiter.check_number_limit(record["mobile"])
-    if not ok:
-        raise HTTPException(status_code=429, detail=msg)
+    await _admit(record["mobile"])
 
     code_masked = mask_code(code)
     new_request_id = await db.create_call_record(
@@ -182,37 +181,40 @@ async def _execute_call(
     repeat: int,
 ) -> None:
     """
-    Send the Originate to Asterisk. Final status is set asynchronously by
-    the AMI EventHandler — we only mark the request as 'originating' or 'failed'
-    based on the immediate Originate-action acknowledgment.
+    Send the Originate and hold the concurrency slot until the call is over.
+    The status itself is driven by the AMI EventHandler.
     """
-    rate_limiter = get_rate_limiter()
-    originator = get_originator()
-
-    rate_limiter.acquire_slot()
-    await db.update_call_status(request_id, "originating")
-    await db.add_event(request_id, "originating", None)
-
+    handler = get_event_handler()
+    call = handler.track(request_id)
     try:
-        accepted, error = await originator.originate(
+        await db.add_event(request_id, "originating", None)
+        await db.update_call_status(request_id, "originating")
+        accepted, error = await get_originator().originate(
             request_id=request_id,
             mobile=mobile,
             code=code,
             repeat=repeat,
+            uniqueid=call.uniqueid,
         )
-        if not accepted:
-            await db.update_call_status(request_id, "failed", hangup_cause=error)
-            await db.add_event(request_id, "failed", f"originate not accepted: {error}")
-            logger.warning(f"Originate not accepted [{request_id}]: {error}")
-
-        # If accepted, do nothing here. The EventHandler will drive further status updates.
-
+        if accepted:
+            await asyncio.wait_for(call.done.wait(), timeout=_MAX_CALL_SECONDS)
+        else:
+            await _fail(request_id, error or "ORIGINATE_REJECTED")
+    except asyncio.TimeoutError:
+        await _fail(request_id, "NO_FINAL_EVENT")
     except Exception as e:
         logger.error(f"Unexpected error in call execution [{request_id}]: {e}")
-        await db.update_call_status(request_id, "failed", hangup_cause="INTERNAL_ERROR")
-        await db.add_event(request_id, "failed", f"exception: {e}")
+        await _fail(request_id, "INTERNAL_ERROR")
     finally:
-        rate_limiter.release_slot()
+        handler.untrack(call)
+        get_rate_limiter().release_slot()
+
+
+async def _fail(request_id: str, cause: str) -> None:
+    logger.warning(f"Call failed [{request_id}]: {cause}")
+    if await db.update_call_status(request_id, "failed"):
+        await db.set_fields(request_id, hangup_cause=cause)
+        await db.add_event(request_id, "failed", cause)
 
 
 @router.get(

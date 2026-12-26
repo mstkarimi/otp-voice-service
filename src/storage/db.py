@@ -23,6 +23,10 @@ TERMINAL_STATUSES = {
 }
 
 
+# A status only moves forward; events may be handled out of order.
+_RANK = {"queued": 0, "originating": 1, "ringing": 2, "answered": 3, "playing": 4}
+
+
 async def init_db(path: str) -> None:
     global _db_path, _db_conn
     _db_path = path
@@ -52,6 +56,7 @@ async def _create_tables() -> None:
             hangup_cause      TEXT,
             asterisk_reason   TEXT,
             duration          INTEGER,
+            playback_completed INTEGER,
             retry_count       INTEGER NOT NULL DEFAULT 0,
             parent_request_id TEXT,
             created_at        REAL NOT NULL,
@@ -97,6 +102,7 @@ async def _migrate_schema() -> None:
     if "asterisk_reason" not in cols:   add.append("ALTER TABLE otp_calls ADD COLUMN asterisk_reason TEXT")
     if "retry_count" not in cols:       add.append("ALTER TABLE otp_calls ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
     if "parent_request_id" not in cols: add.append("ALTER TABLE otp_calls ADD COLUMN parent_request_id TEXT")
+    if "playback_completed" not in cols: add.append("ALTER TABLE otp_calls ADD COLUMN playback_completed INTEGER")
     for stmt in add:
         try:
             await conn.execute(stmt)
@@ -135,43 +141,32 @@ async def create_call_record(
     return request_id
 
 
-async def update_call_status(
-    request_id: str,
-    status: str,
-    hangup_cause: Optional[str] = None,
-    asterisk_reason: Optional[str] = None,
-    duration: Optional[int] = None,
-    channel: Optional[str] = None,
-) -> bool:
-    """Update status; returns True if a row was changed.
-
-    Will not overwrite a terminal status with a non-terminal one.
-    """
+async def update_call_status(request_id: str, status: str) -> bool:
+    """Move the status forward; a final status never changes. True if changed."""
+    allowed = [s for s, rank in _RANK.items() if rank < _RANK.get(status, 5)]
     conn = await _get_conn()
-    record = await get_call_record(request_id)
-    if record is None:
-        return False
-    if record["status"] in TERMINAL_STATUSES and status not in TERMINAL_STATUSES:
-        return False  # don't go back from terminal
-
-    fields = ["status=?", "updated_at=?"]
-    values: List[Any] = [status, time.time()]
-    if hangup_cause is not None:
-        fields.append("hangup_cause=?"); values.append(hangup_cause)
-    if asterisk_reason is not None:
-        fields.append("asterisk_reason=?"); values.append(asterisk_reason)
-    if duration is not None:
-        fields.append("duration=?"); values.append(duration)
-    if channel is not None:
-        fields.append("channel=?"); values.append(channel)
-    values.append(request_id)
-
-    await conn.execute(
-        f"UPDATE otp_calls SET {', '.join(fields)} WHERE request_id=?",
-        tuple(values),
+    cursor = await conn.execute(
+        "UPDATE otp_calls SET status=?, updated_at=? WHERE request_id=? "
+        f"AND status IN ({','.join('?' * len(allowed))})",
+        (status, time.time(), request_id, *allowed),
     )
     await conn.commit()
-    return True
+    return cursor.rowcount > 0
+
+
+_DETAIL_FIELDS = {"hangup_cause", "asterisk_reason", "duration", "playback_completed"}
+
+
+async def set_fields(request_id: str, **fields: Any) -> None:
+    """Store call details without touching the status."""
+    if not fields or not set(fields) <= _DETAIL_FIELDS:
+        raise ValueError(f"unexpected fields: {sorted(fields)}")
+    conn = await _get_conn()
+    await conn.execute(
+        f"UPDATE otp_calls SET {', '.join(k + '=?' for k in fields)}, updated_at=? WHERE request_id=?",
+        (*fields.values(), time.time(), request_id),
+    )
+    await conn.commit()
 
 
 async def add_event(request_id: str, event: str, detail: Optional[str]) -> None:
@@ -197,16 +192,6 @@ async def get_call_record(request_id: str) -> Optional[Dict[str, Any]]:
     conn = await _get_conn()
     async with conn.execute(
         "SELECT * FROM otp_calls WHERE request_id=?", (request_id,)
-    ) as cursor:
-        row = await cursor.fetchone()
-        return dict(row) if row else None
-
-
-async def get_call_by_channel(channel: str) -> Optional[Dict[str, Any]]:
-    conn = await _get_conn()
-    async with conn.execute(
-        "SELECT * FROM otp_calls WHERE channel=? ORDER BY created_at DESC LIMIT 1",
-        (channel,),
     ) as cursor:
         row = await cursor.fetchone()
         return dict(row) if row else None

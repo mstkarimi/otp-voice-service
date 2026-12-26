@@ -31,7 +31,7 @@ def create_app(config_path=None):
     app = FastAPI(
         title="OTP Voice Call Service",
         description="سرویس ارسال کد تایید از طریق تماس صوتی",
-        version="1.0.0",
+        version="1.2.0",
         docs_url="/docs",
         redoc_url=None,
     )
@@ -59,10 +59,8 @@ def create_app(config_path=None):
             secret=cfg.asterisk.secret,
             reconnect_delay=cfg.asterisk.reconnect_delay,
         )
-        await ami.connect()
-
-        # init AMI event handler (drives call status from Asterisk events)
-        init_event_handler(ami)
+        # event handlers drive the call status; register them before connecting
+        await ami.connect(on_manager=init_event_handler().register)
 
         # init originator
         init_originator(

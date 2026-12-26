@@ -20,7 +20,7 @@ async def test_originate_success(originator):
     mock_ami.send_action = AsyncMock(return_value={"Response": "Success"})
 
     with patch("src.ami.originator.get_ami_client", return_value=mock_ami):
-        success, error = await originator.originate("09120000001", "12345", repeat=2)
+        success, error = await originator.originate("req-1", "09120000001", "12345", repeat=2)
 
     assert success
     assert error is None
@@ -40,7 +40,7 @@ async def test_originate_ami_failure(originator):
     mock_ami.send_action = AsyncMock(return_value={"Response": "Error", "Message": "Channel unavailable"})
 
     with patch("src.ami.originator.get_ami_client", return_value=mock_ami):
-        success, error = await originator.originate("09120000001", "12345")
+        success, error = await originator.originate("req-1", "09120000001", "12345")
 
     assert not success
     assert "Channel unavailable" in error
@@ -52,7 +52,7 @@ async def test_originate_not_connected(originator):
     mock_ami.is_connected = False
 
     with patch("src.ami.originator.get_ami_client", return_value=mock_ami):
-        success, error = await originator.originate("09120000001", "12345")
+        success, error = await originator.originate("req-1", "09120000001", "12345")
 
     assert not success
     assert "AMI" in error
@@ -65,7 +65,7 @@ async def test_originate_sanitizes_input(originator):
     mock_ami.send_action = AsyncMock(return_value={"Response": "Success"})
 
     with patch("src.ami.originator.get_ami_client", return_value=mock_ami):
-        await originator.originate("09120000001\r\n", "1234\r\n")
+        await originator.originate("req-1", "09120000001\r\n", "1234\r\n")
 
     call_args = mock_ami.send_action.call_args[0][0]
     assert "\r" not in call_args["Variable"]
@@ -79,7 +79,7 @@ async def test_originate_repeat_clamped(originator):
     mock_ami.send_action = AsyncMock(return_value={"Response": "Success"})
 
     with patch("src.ami.originator.get_ami_client", return_value=mock_ami):
-        await originator.originate("09120000001", "12345", repeat=99)
+        await originator.originate("req-1", "09120000001", "12345", repeat=99)
 
     call_args = mock_ami.send_action.call_args[0][0]
     assert "OTP_REPEAT=3" in call_args["Variable"]
@@ -92,7 +92,7 @@ async def test_uses_custom_context(originator):
     mock_ami.send_action = AsyncMock(return_value={"Response": "Success"})
 
     with patch("src.ami.originator.get_ami_client", return_value=mock_ami):
-        await originator.originate("09120000001", "12345")
+        await originator.originate("req-1", "09120000001", "12345")
 
     call_args = mock_ami.send_action.call_args[0][0]
     assert call_args["Context"] == "otp-playback-custom"
@@ -106,7 +106,7 @@ async def test_uses_system_context():
     mock_ami.send_action = AsyncMock(return_value={"Response": "Success"})
 
     with patch("src.ami.originator.get_ami_client", return_value=mock_ami):
-        await orig.originate("09120000001", "12345")
+        await orig.originate("req-1", "09120000001", "12345")
 
     call_args = mock_ami.send_action.call_args[0][0]
     assert call_args["Context"] == "otp-playback"

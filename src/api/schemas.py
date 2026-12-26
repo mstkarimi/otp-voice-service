@@ -57,6 +57,8 @@ class CallStatusResponse(BaseModel):
     is_terminal: bool = Field(description="True if status will not change further")
     is_answered: bool = Field(description="True if the user picked up at any point")
     can_retry: bool = Field(description="True if a retry call makes sense (no_answer/busy/failed/...)")
+    playback_completed: Optional[bool] = Field(
+        None, description="True: whole message played; False: hung up during it; null: not known")
     retry_count: int = 0
     parent_request_id: Optional[str] = None
 

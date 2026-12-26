@@ -46,12 +46,17 @@ def client():
     from src.core.rate_limiter import init_rate_limiter
     from src.ami.originator import init_originator
 
+    from src.ami.event_handler import init_event_handler
+
     rl = init_rate_limiter(3, 10, 20, 500)
+    init_event_handler()
     init_originator("90004455", "90004455", False)
 
     with patch("src.config.get_config", return_value=mock_config), \
          patch("src.ami.client.get_ami_client", return_value=mock_ami), \
          patch("src.core.rate_limiter.get_rate_limiter", return_value=rl), \
+         patch("src.api.routes._execute_call", new_callable=AsyncMock), \
+         patch("src.storage.db.get_events", new_callable=AsyncMock, return_value=[]), \
          patch("src.storage.db.create_call_record", new_callable=AsyncMock,
                return_value="test-uuid-1234"), \
          patch("src.storage.db.get_call_record", new_callable=AsyncMock,
