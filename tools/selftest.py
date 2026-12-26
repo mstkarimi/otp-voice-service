@@ -51,7 +51,18 @@ async def main():
     path = os.path.join(tempfile.mkdtemp(prefix="otp-selftest-"), "t.db")
     await db.init_db(path)
     ami = init_ami_client(a.host, a.port, a.username, a.secret, a.reconnect_delay)
-    await ami.connect(on_manager=init_event_handler().register)
+    handler = init_event_handler()
+    trace = []
+
+    def seen(manager, e):       # raw events of our own calls, shown for diagnosis
+        if e.get("Uniqueid") in handler._by_uniqueid or e.get("RequestID") in handler._by_request:
+            trace.append("%s/%s" % (e.get("Event"), e.get("UserEvent") or e.get("ChannelStateDesc") or e.get("Cause")))
+
+    def register(manager):
+        handler.register(manager)
+        manager.register_event("*", seen)
+
+    await ami.connect(on_manager=register)
     for _ in range(50):
         if ami.is_connected:
             break
@@ -65,6 +76,7 @@ async def main():
             (n, ("09000000000", "Local/%s@otp-selftest" % n, c[0]), c[1:]) for n, c in CASES.items()
         ]
     for name, args, want in jobs:
+        del trace[:]
         rec, events, slots = await run(originator, *args)
         names = [e["event"] for e in events]
         got = (rec["status"], "answered" in names, rec["playback_completed"])
@@ -73,8 +85,10 @@ async def main():
         print("%-9s %s  got=%s want=%s" % (name, "PASS" if ok else "FAIL", got, want))
         print("          %s | hangup=%s reason=%s duration=%s" % (
             " > ".join(names), rec["hangup_cause"], rec["asterisk_reason"], rec["duration"]))
+        print("          raw: %s" % " ".join(trace))
     await ami.close()
     await db.close_db()
+    sys.stdout.flush()
     os._exit(1 if failed else 0)
 
 
