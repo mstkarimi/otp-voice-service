@@ -1,4 +1,4 @@
-# OTP Voice Call Service — API Reference (v1.1)
+# OTP Voice Call Service — API Reference (v1.2)
 
 سرویس ارسال کد تایید از طریق تماس صوتی، با پشتیبانی کامل از وضعیت‌گیری دقیق و retry.
 
@@ -76,10 +76,11 @@ Authorization: Bearer YOUR_API_KEY
   "is_terminal": true,
   "is_answered": true,
   "can_retry": false,
+  "playback_completed": true,
   "retry_count": 0,
   "parent_request_id": null,
 
-  "duration": null,
+  "duration": 10,
   "hangup_cause": "16 Normal Clearing",
   "asterisk_reason": "4",
   "created_at": 1777791629.22,
@@ -88,12 +89,11 @@ Authorization: Bearer YOUR_API_KEY
   "timeline": [
     { "at": 1777791629.22, "event": "queued",             "detail": null },
     { "at": 1777791629.23, "event": "originating",        "detail": null },
-    { "at": 1777791630.10, "event": "ringing",            "detail": "channel=SIP/90004455-00001" },
-    { "at": 1777791634.50, "event": "answered",           "detail": "channel=SIP/90004455-00001" },
-    { "at": 1777791634.55, "event": "dialplan_start",     "detail": "channel=SIP/90004455-00001" },
+    { "at": 1777791630.10, "event": "ringing",            "detail": null },
+    { "at": 1777791634.50, "event": "answered",           "detail": null },
     { "at": 1777791635.50, "event": "playing",            "detail": null },
     { "at": 1777791644.00, "event": "playback_complete",  "detail": null },
-    { "at": 1777791644.10, "event": "hangup",             "detail": "cause=16 (Normal Clearing) channel=SIP/90004455-00001" }
+    { "at": 1777791644.10, "event": "hangup",             "detail": "cause=16 (Normal Clearing)" }
   ]
 }
 ```
@@ -107,7 +107,7 @@ Authorization: Bearer YOUR_API_KEY
 | `ringing` | در حال زنگ خوردن | کاربر تلفن را نگرفته |
 | `answered` | کاربر جواب داد ✅ | تماس برقرار شد |
 | `playing` | OTP در حال پخش است | وسط پخش |
-| `completed` | OTP کامل پخش شد و قطع شد ✅✅ | موفقیت کامل |
+| `completed` | تماس پاسخ داده شد و پایان یافت | برای پخش کامل، `playback_completed` را ببینید |
 | `no_answer` | زنگ خورد ولی جواب نداد | قابل retry |
 | `busy` | خط کاربر اشغال است | قابل retry |
 | `congestion` | خطوط مخابراتی شلوغ یا شماره/ترانک مشکل دارد | قابل retry |
@@ -123,6 +123,7 @@ Authorization: Bearer YOUR_API_KEY
 | `is_terminal` | اگر `true` بود، وضعیت دیگر تغییر نمی‌کند — می‌توانید stop poll کنید |
 | `is_answered` | اگر `true` بود، یعنی کاربر **در یک نقطه‌ای** پاسخ داد (حتی اگر بعدا قطع شد) |
 | `can_retry` | اگر `true` بود، می‌توانید retry بزنید |
+| `playback_completed` | `true`: پیام کامل پخش شد؛ `false`: کاربر وسط پخش قطع کرد؛ `null`: نامشخص |
 | `retry_count` | چند بار این درخواست retry شده |
 | `parent_request_id` | اگر این یک retry بود، ID درخواست اصلی |
 
@@ -135,7 +136,6 @@ Authorization: Bearer YOUR_API_KEY
 | `originate_response` | Asterisk | پاسخ ابتدایی به Originate |
 | `ringing` | Asterisk | کانال در حال زنگ |
 | `answered` | Asterisk | کانال up شد (جواب داد) |
-| `dialplan_start` | dialplan | کنترل به اسکریپت پخش OTP رسید |
 | `playing` | dialplan | شروع پخش پیام |
 | `playback_complete` | dialplan | پخش OTP تمام شد |
 | `hangup` | Asterisk | تماس قطع شد (با cause code) |
@@ -300,12 +300,12 @@ curl -X POST http://YOUR_SERVER_IP:8080/api/v1/otp/call/REQUEST_ID/retry \
 
 ```
 1. POST /otp/call           → request_id بگیر
-2. POST /otp/status/{id}    → هر ۲ ثانیه poll (تا is_terminal=true)
+2. GET  /otp/status/{id}    → هر ۲ ثانیه poll (تا is_terminal=true)
 3. اگر status == "completed" و is_answered == true:
        ✅ موفق — کد ارسال شد
 4. اگر can_retry == true:
        می‌توانی POST /retry بزنی (با همان کد یا کد جدید)
-5. اگر can_retry == false (مثل rejected):
+5. اگر can_retry == false:
        به کاربر بگو "تماس برقرار نشد" یا fallback به SMS
 ```
 
@@ -331,12 +331,12 @@ curl -X POST http://YOUR_SERVER_IP:8080/api/v1/otp/call/REQUEST_ID/retry \
 | HTTP | معنی |
 |------|------|
 | `202` | پذیرفته شد |
-| `400` | ورودی نامعتبر |
+| `422` | ورودی نامعتبر |
 | `401` | API Key اشتباه |
 | `404` | request_id پیدا نشد |
 | `409` | وضعیت اجازه retry نمی‌دهد |
 | `429` | rate limit |
-| `503` | AMI قطع است یا ظرفیت پر است |
+| `503` | ظرفیت همزمان پر است (قطع بودن AMI با status برابر `failed` دیده می‌شود) |
 
 ---
 
